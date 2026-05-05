@@ -1,0 +1,325 @@
+
+
+In Spring Boot, @Transactional manages the lifecycle of a database transaction and Hibernate session.
+It ensures that lazy-loaded associations can be accessed within a persistence context
+and that changes are either fully committed or rolled back on failure.
+
+
+
+
+2️⃣ What is a transaction (in simple words)
+
+A transaction is a boundary around a group of DB operations:
+
+START TRANSACTION
+   1️⃣ Read applicant
+   2️⃣ Read job
+   3️⃣ Add job to applicant
+   4️⃣ Save applicant
+COMMIT
+
+
+If anything fails in between → ROLLBACK
+
+Without transactions:
+    Each query is independent
+    Hibernate session opens & closes randomly
+    Lazy loading breaks
+    Partial updates can happen
+
+
+
+3️⃣ What @Transactional does in Spring Boot
+
+When you write:
+
+@Transactional
+public Applicant addJobToApplicant(...) { ... }
+
+Spring does this for you:
+
+1. Open DB transaction
+2. Open Hibernate session (Persistence Context)
+3. Execute your method
+4. If success → COMMIT
+5. If exception → ROLLBACK
+6. Close session
+
+
+
+
+4️⃣ Your exact error explained using transactions
+
+Your code:
+
+Applicant applicant = applicantRepo.findById(id).get();
+Job job = jobRepo.findById(id).get();
+applicant.getJobs().add(job);   // ❌ LazyInitializationException
+
+What happened without @Transactional:
+
+findById() opens session → closes session
+findById() opens session → closes session
+getJobs().add(job) → Hibernate needs session → ❌ no session
+
+When we added:
+
+@Transactional
+public Applicant addJobToApplicant(...) { ... }
+
+Now:
+
+Session opened at method start
+Session remains open
+getJobs().add(job) works
+Session closed after method ends
+
+So transactions are not just for rollback —
+they control the lifecycle of the Hibernate session.
+
+
+
+
+7️⃣ When do you NEED transactions?
+
+You need @Transactional when:
+
+✔ You modify multiple entities
+✔ You work with LAZY relations
+✔ You update relationships (ManyToMany / OneToMany)
+✔ You want rollback on failure
+✔ You do batch inserts/updates
+✔ You depend on session staying open
+
+
+
+
+
+🔥 Super important edge case
+
+This will NOT rollback:
+
+@Transactional
+public void transfer(...) {
+    try {
+        from.setBalance(from.getBalance() - amount);
+        throw new RuntimeException("Boom");
+    } catch (Exception e) {
+        System.out.println("Caught");
+    }
+}
+
+❌ No rollback
+❌ DB will commit
+Because you swallowed the exception.
+
+
+“Dirty checking is a Hibernate mechanism that automatically detects changes made to
+persistent entities and synchronizes them with the database at transaction commit time.”
+👉 Dirty checking = auto update without save()
+
+eg:-    @Transactional
+        public List<User> getUsers() {
+
+            List<User> users = repo.findAll();
+
+            users.get(0).setName("Oops");  // accidental change 😵
+
+            return users;
+        }
+               👉 DB WILL UPDATE ❌ (unintended)
+
+        @Transactional(readOnly = true)
+
+               👉 Change is ignored / not flushed ✅
+
+
+What actually changes when you DON’T use readOnly = true?
+❌ 1. Turn ON dirty checking (wasted work)
+👉 This costs CPU + memory for zero benefit.
+
+
+❌ 2. Allow accidental writes (silent bugs)
+
+❌ 4. Your intent is unclear to other developers
+
+This:
+
+@Transactional
+public List<Job> getAllJobs() { ... }
+
+Someone reading this thinks:
+
+“Is this method supposed to modify data?”
+
+This:
+
+@Transactional(readOnly = true)
+public List<Job> getAllJobs() { ... }
+
+Instant clarity:
+
+“This is a read-only API. Don’t put writes here.”
+
+
+
+Real production impact (why companies care)
+
+In real systems (e-commerce, job portals, fintech):
+-> 90–99% of APIs are reads
+
+
+Companies like Amazon and LinkedIn optimize read paths heavily.
+
+Saving:
+
+5–10% CPU
+lower memory pressure
+fewer GC pauses
+
+= huge infra cost savings 💰
+
+
+Banking example of transactions:-
+
+@Service
+@Transactional   // applies to ALL public methods
+public class BankService {
+
+    private final BankAccountRepository repo;
+
+    public BankService(BankAccountRepository repo) {
+        this.repo = repo;
+    }
+
+    public void transfer(Long fromId, Long toId, Double amount) {
+
+        BankAccount from = repo.findById(fromId)
+                .orElseThrow(() -> new RuntimeException("Sender not found"));
+
+        BankAccount to = repo.findById(toId)
+                .orElseThrow(() -> new RuntimeException("Receiver not found"));
+
+        if (from.getBalance() < amount) {
+            throw new RuntimeException("Insufficient balance");
+        }
+
+        from.setBalance(from.getBalance() - amount);
+        to.setBalance(to.getBalance() + amount);
+
+        // Hibernate auto-flushes on commit
+        // If any exception occurs → rollback both updates
+    }
+
+    public List<BankAccount> getAllAccounts() {
+        return repo.findAll();
+    }
+}
+
+
+What happens here:
+START TRANSACTION
+  Read sender
+  Read receiver
+  Deduct money
+  Add money
+COMMIT
+
+If any RuntimeException happens → ROLLBACK
+
+
+@Service
+@Transactional
+public class BankService {
+
+    private final BankAccountRepository repo;
+
+    public BankService(BankAccountRepository repo) {
+        this.repo = repo;
+    }
+
+    public void transfer(Long fromId, Long toId, Double amount) {
+        BankAccount from = repo.findById(fromId).orElseThrow();
+        BankAccount to = repo.findById(toId).orElseThrow();
+
+        from.setBalance(from.getBalance() - amount);
+
+        // simulate crash
+        if (true) {
+            throw new RuntimeException("Something went wrong!");
+        }
+
+        to.setBalance(to.getBalance() + amount);
+    }
+
+    // Override class-level transaction config
+    @Transactional(readOnly = true)
+    public List<BankAccount> getAllAccounts() {
+        return repo.findAll();
+    }
+}
+Result:
+
+❌ Money deducted
+❌ Money NOT added
+✅ Transaction rolled back
+👉 DB remains unchanged
+
+
+===========================================================================================
+
+Is @Transactional alone enough to rollback?
+
+Yes — but only for certain types of exceptions.
+By default, Spring rolls back transactions only for unchecked exceptions:
+
+✅ Default rollback behavior
+
+Spring rolls back when:
+
+RuntimeException
+Any subclass of RuntimeException
+Error
+
+Your example:
+
+throw new RuntimeException("Something went wrong!");
+
+➡ ✅ Transaction is rolled back
+➡ ✅ Balance deduction is undone
+➡ ✅ DB remains unchanged
+
+So in your case:
+@Transactional alone is enough. ✔️
+
+When is rollbackFor actually needed?
+
+Spring does NOT rollback for checked exceptions by default.
+
+Example:
+
+@Transactional
+public void riskyOperation() throws Exception {
+    repo.save(entity1);
+    throw new Exception("Checked exception!");
+}
+
+❌ Transaction will COMMIT
+❌ DB changes stay
+😵 Surprise bug
+
+Why?
+Spring assumes checked exceptions = recoverable business exceptions.
+
+How to force rollback for checked exceptions
+
+Use rollbackFor:
+
+@Transactional(rollbackFor = Exception.class)
+public void riskyOperation() throws Exception {
+    repo.save(entity1);
+    throw new Exception("Boom!");
+}
+
+➡ ✅ Transaction rolls back
+➡ ✅ DB changes undone

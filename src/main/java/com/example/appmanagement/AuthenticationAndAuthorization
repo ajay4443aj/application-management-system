@@ -1,0 +1,76 @@
+
+Bearer tokens are used to authenticate users in stateless systems.
+After login, the backend generates a token and sends it to the client.
+The client includes this token in the Authorization header of subsequent requests
+so the server can identify and authorize the user.
+
+                              Statefull & Stateless
+
+🔹 1. Your Stateful Example ✅
+
+“Government/office portal → session timeout after 10 mins”
+
+👉 ✔️ 100% correct — this is a stateful system
+
+Why?
+After login → server creates a session
+Stores user info in server memory
+Sends session ID (usually via cookie)
+Set-Cookie: JSESSIONID=abc123
+Every request:
+Cookie: JSESSIONID=abc123
+
+👉 Server uses this ID to:
+
+→ fetch session
+→ identify user
+⏳ Session timeout
+
+“If idle for 10 mins → session expired on server”
+
+👉 ✔️ Exactly
+
+Server deletes session from memory
+Next request → user not recognized
+
+👉 That’s a classic stateful behavior
+
+
+🔹 2. Gmail / Netflix → Token-based (Stateless or Hybrid)
+
+They DON’T rely only on session memory.
+
+🔥 What they do instead:
+Step 1: Login
+Server generates:
+Access Token (short life)
+Refresh Token (long life)
+Step 2: Store in browser
+Stored in:
+Cookies (mostly)
+or local storage
+Step 3: Even if you close tab
+
+👉 Cookies / storage still exist ✅
+
+Step 4: When you come back after days
+
+Browser sends:
+
+Cookie: token=xyz
+Step 5: Backend logic
+If access token expired ❌
+👉 Use refresh token to generate new one ✅
+
+👉 So user stays logged in
+
+
+
+Cookies are commonly used in session-based systems to store session IDs,
+but in stateless systems, tokens can be sent either via cookies or headers.
+So cookies are not mandatory in all cases; they are just one way to transfer
+authentication data between client and server
+
+
+
+

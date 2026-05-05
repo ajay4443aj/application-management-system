@@ -1,0 +1,248 @@
+First: What is LAZY vs EAGER in simple terms?
+
+When Hibernate loads an entity from DB:
+
+EAGER → load the related entity immediately (join/follow-up query)
+
+LAZY → don’t load it now; load it only when you access the field
+
+
+=========================================================================================
+
+✅ Rule 1: Where does the foreign key logically belong?
+
+Think in plain English:
+
+“Which entity depends on the other?”
+
+In your case:
+Resume cannot exist without Applicant
+Applicant can exist without Resume
+
+So:
+
+Resume depends on Applicant
+
+Therefore:
+
+👉 FK should live in resume table
+👉 Resume is the owning side
+👉 Applicant uses mappedBy
+
+✅ Rule 2: Which entity is more likely to be created later?
+
+Another practical way:
+Applicant is created first
+Resume is usually uploaded later
+
+✅ Rule 3: Which side has lifecycle dependency?
+
+Ask:
+
+If parent is deleted, should child go too?
+Delete Applicant → Resume should be deleted
+Delete Resume → Applicant should still exist
+
+=========================================================================================
+
+
+LazyInitializationException happens when a LAZY relationship is accessed outside an active Hibernate session, usually during JSON serialization in controllers.
+
+=========================================================================================
+
+The simple truth (JPA defaults)
+
+By default, JPA defines fetch type like this:
+
+Relationship	Default Fetch Type
+@OneToOne	EAGER
+@ManyToOne	EAGER
+@OneToMany	LAZY
+@ManyToMany	LAZY
+
+So to answer your question directly:
+
+❌ It’s NOT that “OneToMany and ManyToMany always lazy” and
+❌ It’s NOT that “OneToOne and OneToMany eager”
+
+✅ The real split is:
+
+Single-valued relations → EAGER by default
+
+Collection-valued relations → LAZY by default
+
+
+SUMMARY:
+
+By default, @OneToMany and @ManyToMany are fetched lazily, meaning related entities are loaded only when accessed.
+Lazy loading itself is not a problem — the issue arises when lazy fields are accessed outside an active Hibernate session, causing LazyInitializationException.
+
+Using fetch = EAGER to avoid lazy loading errors is not recommended because it can cause performance issues such as N+1 queries, large joins, memory overhead, and slow APIs.
+
+The correct approach is to:
+
+Keep lazy loading
+
+Use @Transactional(readOnly = true) for read APIs
+
+Use DTOs
+
+Solve N+1 using JOIN FETCH, EntityGraph, or batching
+
+This way, we load only what each API actually needs, safely and efficiently.
+
+
+
+
+==========================================================================================
+
+Solutions for N+1
+
+JoinFetch:-
+
+    @Transactional(readOnly = true)
+    public ApplicantResponseDTO getApplicant(Long id) {
+        Applicant a = repo.findByIdWithJobs(id); // JOIN FETCH jobs
+        return mapToDTO(a);
+    }
+    @Query("""
+       SELECT a FROM Applicant a
+       LEFT JOIN FETCH a.jobs
+       WHERE a.id = :id
+    """)
+    Applicant findByIdWithJobs(Long id);
+
+
+EntityGraph (clean, JPA-native way)
+
+EntityGraph lets you say:
+
+“For THIS query only, fetch these relations eagerly — but keep LAZY by default.”
+
+✅ Your entity (keep LAZY!)
+@Entity
+public class Applicant {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    private String name;
+    private String email;
+    private String phoneNo;
+
+    @OneToMany(mappedBy = "applicant", fetch = FetchType.LAZY)
+    private List<Application> applications = new ArrayList<>();
+
+    @ManyToMany(fetch = FetchType.LAZY)
+    private List<Job> jobs = new ArrayList<>();
+
+    @OneToOne(fetch = FetchType.LAZY)
+    private Resume resume;
+}
+✅ Repository using EntityGraph
+public interface ApplicantRepository extends JpaRepository<Applicant, Long> {
+
+    @EntityGraph(attributePaths = {"applications", "jobs", "resume"})
+    Optional<Applicant> findWithDetailsById(Long id);
+
+}
+
+This means:
+
+👉 Normal findById() → LAZY
+👉 findWithDetailsById() → loads applications + jobs + resume in one go
+
+✅ Service layer
+@Transactional(readOnly = true)
+public ApplicantResponseDTO getApplicant(Long id) {
+    Applicant applicant = repo.findWithDetailsById(id)
+                              .orElseThrow();
+    return mapToDTO(applicant);
+}
+
+✔ No LazyInitializationException
+✔ No EAGER in entity
+✔ No N+1
+✔ Clean API design
+
+
+Batching (solves N+1 automatically)
+
+Batching tells Hibernate:
+
+“When loading lazy collections for many parents, fetch them in batches instead of 1-by-1.”
+
+❌ Without batching (N+1 problem)
+List<Applicant> applicants = repo.findAll();
+
+for (Applicant a : applicants) {
+    a.getJobs().size();   // 1 query per applicant 😵
+}
+
+SQL:
+
+1 query → load applicants
+N queries → load jobs per applicant
+✅ Enable batching (Hibernate config)
+spring.jpa.properties.hibernate.default_batch_fetch_size=10
+
+or per-entity:
+
+@BatchSize(size = 10)
+@ManyToMany(fetch = FetchType.LAZY)
+private List<Job> jobs;
+
+@BatchSize(size = 10)
+@OneToMany(mappedBy = "applicant", fetch = FetchType.LAZY)
+private List<Application> applications;
+✅ What Hibernate does now
+
+If you have 50 applicants:
+
+Hibernate runs:
+
+1 query → applicants
+5 queries → jobs (10 applicants per batch)
+5 queries → applications (10 applicants per batch)
+
+✔ N+1 reduced
+✔ No EAGER
+✔ Works automatically
+✔ Great for list screens
+
+
+NOTE:-
+      @Transactional prevents LazyInitializationException by keeping the persistence
+      context open, but it does not solve the N+1 query problem. To fix N+1 and improve
+      performance, we must use fetch joins, entity graphs, or batch fetching
+
+
+
+   ===============================================================================
+
+
+
+ public interface ApplicantRepository extends JpaRepository<Applicant, Long> {
+
+     @Query("""
+         SELECT a FROM Applicant a
+         LEFT JOIN FETCH a.jobs
+         WHERE a.id = :id
+     """)
+     Applicant findByIdWithJobs(Long id);
+ }
+
+@Transactional(readOnly = true)
+public ApplicantDTO getApplicant(Long id) {
+    Applicant a = repo.findByIdWithJobs(id);
+    return mapToDTO(a);
+}
+
+ public interface ApplicantRepository extends JpaRepository<Applicant, Long> {
+
+     @EntityGraph(attributePaths = {"jobs"})
+     Optional<Applicant> findById(Long id);
+ }
+
+ Applicant a = repo.findById(id).orElseThrow();

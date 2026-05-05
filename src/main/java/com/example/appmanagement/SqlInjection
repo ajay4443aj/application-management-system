@@ -1,0 +1,14 @@
+
+
+"SELECT * FROM users WHERE username = '" + username + "' AND password = '" + password + "'"
+
+
+username = ' OR '1'='1
+password = ' OR '1'='1
+
+
+WHERE username = '' OR '1'='1' AND password = '' OR '1'='1'
+
+username = '' OR ( '1'='1' AND password = '' ) OR '1'='1'
+
+
